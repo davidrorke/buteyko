@@ -222,6 +222,10 @@ body{overscroll-behavior-y:contain}
 .resume{border-color:var(--cp);background:var(--cp-soft)}
 .undobar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom, 0px));background:var(--ink);color:var(--bg);padding:8px 8px 8px 18px;border-radius:999px;display:flex;align-items:center;gap:12px;font-size:.92rem;z-index:20;max-width:calc(100% - 32px)}
 .undobar .ghost{color:var(--bg);border-color:color-mix(in srgb,var(--bg) 50%,transparent);padding:6px 14px}
+.adv{border-top:1px solid var(--line);padding-top:10px}
+.adv summary{cursor:pointer;color:var(--muted);font-size:.9rem;width:max-content}
+.advbody{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.advbody input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;width:100%;min-width:0}
 .linkbtn{border:0;background:none;color:var(--muted);text-decoration:underline;cursor:pointer;font-size:.82rem;padding:0}
 .emptystate{color:var(--muted);text-align:center;padding:24px}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:999px;font-size:.9rem}
@@ -307,6 +311,15 @@ body{overscroll-behavior-y:contain}
       <button class="ghost" id="voiceTest">Test the voice</button>
       <span class="hint" id="voiceNote"></span>
     </div>
+    <details class="adv" id="advBox">
+      <summary>Advanced</summary>
+      <div class="advbody">
+        <label class="field" for="hookUrl">Unlock link (optional)</label>
+        <input type="url" id="hookUrl" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://trigger.macrodroid.com/...">
+        <p class="hint" style="margin:0">For use with an automation app such as MacroDroid. When you save a session from today with at least one hold, the app opens this link to say a practice is done. Only that signal is sent, never your times or notes. Saved on this device only. Leave empty if you don't use it.</p>
+        <div class="row"><button class="ghost" id="hookTest">Test the link</button><span class="hint" id="hookStatus"></span></div>
+      </div>
+    </details>
   </div>
 
   <button class="primary" id="startSession">Start session</button>
@@ -586,6 +599,45 @@ function paintVoice(){
   $("voiceTest").hidden=!canSpeak;
 }
 $("voice").onchange=e=>{settings.voice=+e.target.value;persist();paintVoice()};
+
+/* ---------- Unlock link (optional, this device only) ---------- */
+// Lets an automation app (e.g. MacroDroid on Android) know a practice was done today.
+const LS_HOOK="buteyko-unlock-v1";
+let hook=Object.assign({url:"",pendingDate:null},load(LS_HOOK,{}));
+const localDay=d=>{const x=new Date(d),p=n=>String(n).padStart(2,"0");return x.getFullYear()+"-"+p(x.getMonth()+1)+"-"+p(x.getDate())};
+const validHook=u=>/^https:\/\/[^\s]+$/i.test(u||"");
+function saveHook(){save(LS_HOOK,hook)}
+$("hookUrl").value=hook.url||"";
+if(hook.url)$("advBox").open=true;
+$("hookUrl").addEventListener("change",e=>{
+  const v=e.target.value.trim();
+  if(v&&!validHook(v)){$("hookStatus").textContent="The link must start with https://";return}
+  hook.url=v;hook.pendingDate=null;saveHook();$("hookStatus").textContent=v?"Saved on this device.":"Unlock link removed.";
+});
+async function pingHook(day){
+  if(!validHook(hook.url))return false;
+  const u=hook.url+(hook.url.includes("?")?"&":"?")+"date="+encodeURIComponent(day);
+  try{await fetch(u,{mode:"no-cors",cache:"no-store",credentials:"omit"});return true}catch(e){return false}
+}
+async function sendUnlock(){
+  const today=localDay(new Date());
+  hook.pendingDate=today;saveHook();
+  if(await pingHook(today)){hook.pendingDate=null;saveHook()}
+}
+function retryUnlock(){
+  if(!hook.pendingDate)return;
+  if(hook.pendingDate!==localDay(new Date())){hook.pendingDate=null;saveHook();return}
+  sendUnlock();
+}
+window.addEventListener("online",retryUnlock);
+setTimeout(retryUnlock,1500);
+$("hookTest").onclick=async()=>{
+  const v=$("hookUrl").value.trim();
+  if(!validHook(v)){$("hookStatus").textContent="Enter a link starting with https:// first.";return}
+  hook.url=v;saveHook();
+  $("hookStatus").textContent="Sending...";
+  $("hookStatus").textContent=await pingHook(localDay(new Date()))?"Sent. Check that the automation ran on your phone.":"Couldn't send. Check the connection and the link.";
+};
 $("voiceTest").onclick=()=>say((settings.voice||5)+" seconds");
 paintVoice();
 function persist(){save(LS_SET,settings)}
@@ -1035,7 +1087,9 @@ $("saveSession").onclick=()=>{
   pending.pulseStart=isNaN(ps)?null:ps;pending.pulseEnd=isNaN(pe)?null:pe;
   pending.notes=$("notes").value.trim();
   pending.results.forEach(r=>{delete r.stepsAnswered});
+  const unlocks=hook.url&&!pending.manual&&localDay(pending.date)===localDay(new Date())&&pending.results.some(r=>r.type!=="PULSE"&&(r.cp!=null||r.mp!=null));
   upsert(pending);pending=null;finishedRun=null;clearDraft();
+  if(unlocks)sendUnlock();
   toast(commit(true)?"Saved to history":"Saved for now, but this browser is blocking storage");
   show("history");
 };
